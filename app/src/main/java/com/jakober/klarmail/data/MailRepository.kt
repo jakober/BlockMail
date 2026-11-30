@@ -705,6 +705,97 @@ object MailRepository {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Lokale Änderungen vor veralteten Server-Ständen schützen
+    //
+    // Die App ändert die Liste sofort (gelesen markieren, löschen,
+    // verschieben) und schickt die Änderung danach zum Server. Läuft
+    // gleichzeitig ein Abruf, hat der seine Liste oft schon VOR der
+    // Änderung vom Server geholt und überschrieb damit beim Abschluss den
+    // frischen lokalen Stand: Eben als gelesen markierte Mails waren wieder
+    // ungelesen, gelöschte tauchten wieder auf. Deshalb merkt sich die App
+    // jede eigene Änderung und legt sie über jeden Server-Stand, der älter
+    // sein kann als die Änderung.
+    // ------------------------------------------------------------------
+    private class LocalChange(val seen: Boolean?, val removed: Boolean) {
+        val createdAt = System.currentTimeMillis()
+
+        /** Zeitpunkt, zu dem der Server-Aufruf abgeschlossen war (0 = läuft noch). */
+        @Volatile var doneAt = 0L
+
+        fun done() {
+            doneAt = System.currentTimeMillis()
+        }
+    }
+
+    private val localChanges = java.util.concurrent.ConcurrentHashMap<String, LocalChange>()
+
+    /** So lange gilt eine Änderung ohne Abschlussmeldung höchstens als offen. */
+    private const val LOCAL_PENDING_MAX_MS = 2 * 60_000L
+
+    /** Spielraum, bis ein Server die Änderung auch in neuen Abrufen zeigt. */
+    private const val LOCAL_SERVER_LAG_MS = 5_000L
+
+    /** Danach kann kein laufender Abruf mehr älter sein als die Änderung. */
+    private const val LOCAL_DONE_KEEP_MS = 10 * 60_000L
+
+    /** Ordner der aktuellen Ansicht — UIDs gelten nur innerhalb eines Ordners. */
+    private fun viewTag(): String =
+        "${_currentFolder.value.name}/${_customFolder.value.orEmpty()}"
+
+    private val inboxTag: String get() = "${MailFolder.INBOX.name}/"
+
+    private fun changeKey(tag: String, uid: Long, account: String): String =
+        "$tag|${account.ifBlank { Prefs.email }.trim().lowercase()}:$uid"
+
+    private fun noteLocalSeen(
+        uid: Long, account: String, seen: Boolean, tag: String = viewTag()
+    ): LocalChange = LocalChange(seen, false).also {
+        localChanges[changeKey(tag, uid, account)] = it
+    }
+
+    private fun noteLocalRemoved(
+        uid: Long, account: String, tag: String = viewTag()
+    ): LocalChange = LocalChange(null, true).also {
+        localChanges[changeKey(tag, uid, account)] = it
+    }
+
+    /**
+     * Legt die eigenen, noch frischen Änderungen über eine vom Server
+     * geholte Liste. [snapshotStart] ist der Zeitpunkt, zu dem der Abruf
+     * begann: Nur Änderungen, die danach (oder kurz davor) abgeschlossen
+     * wurden oder noch laufen, können dem Abruf entgangen sein.
+     */
+    private fun withLocalChanges(
+        list: List<MailMessage>,
+        snapshotStart: Long,
+        tag: String = viewTag()
+    ): List<MailMessage> {
+        if (localChanges.isEmpty()) return list
+        val now = System.currentTimeMillis()
+        localChanges.entries.removeIf { e ->
+            val c = e.value
+            if (c.doneAt == 0L) now - c.createdAt > LOCAL_PENDING_MAX_MS
+            else now - c.doneAt > LOCAL_DONE_KEEP_MS
+        }
+        if (localChanges.isEmpty()) return list
+        return list.mapNotNull { m ->
+            val c = localChanges[changeKey(tag, m.uid, m.account)]
+                ?: return@mapNotNull m
+            val doneAt = c.doneAt
+            // Abgeschlossen, BEVOR der Abruf begann: Der Server-Stand stimmt
+            if (doneAt != 0L && doneAt + LOCAL_SERVER_LAG_MS < snapshotStart) {
+                return@mapNotNull m
+            }
+            val seen = c.seen
+            when {
+                c.removed -> null
+                seen != null && seen != m.seen -> m.copy(seen = seen)
+                else -> m
+            }
+        }
+    }
+
     suspend fun refresh() = withContext(Dispatchers.IO) {
         if (!Prefs.isConfigured) return@withContext
         if (_starred.value) {
@@ -718,6 +809,8 @@ object MailRepository {
         refreshMutex.withLock {
             _loading.value = true
             _error.value = null
+            // Ab hier kann der Abruf eigene Änderungen verpassen
+            val snapStart = System.currentTimeMillis()
             try {
                 val store = openStore()
                 try {
@@ -752,7 +845,8 @@ object MailRepository {
                         val merged = if (_currentFolder.value == MailFolder.INBOX) {
                             list.map { m -> prevSnippets[m.uid]?.let { m.copy(snippet = it) } ?: m }
                         } else list
-                        _messages.value = sort(applyRules(merged))
+                        _messages.value =
+                            sort(applyRules(withLocalChanges(merged, snapStart)))
                     }
                     persist()
                 } finally {
@@ -805,6 +899,7 @@ object MailRepository {
             _error.value = null
             val all = mutableListOf<MailMessage>()
             var firstError: String? = null
+            val snapStart = System.currentTimeMillis()
             val term = javax.mail.search.FlagTerm(Flags(Flags.Flag.FLAGGED), true)
             for (acc in Prefs.accounts()) {
                 try {
@@ -844,7 +939,9 @@ object MailRepository {
                 }
             }
             // Dieselbe Mail kann in mehreren Ordnern auftauchen (Kopien)
-            _messages.value = sort(all.distinctBy { "${it.account}:${it.uid}" })
+            _messages.value = sort(
+                withLocalChanges(all.distinctBy { "${it.account}:${it.uid}" }, snapStart)
+            )
             _canLoadMore.value = false
             _error.value = firstError
             _loading.value = false
@@ -859,6 +956,7 @@ object MailRepository {
             val all = mutableListOf<MailMessage>()
             var firstError: String? = null
             var anyOlder = false
+            val snapStart = System.currentTimeMillis()
             unifiedLoaded.clear()
             for (acc in Prefs.accounts()) {
                 try {
@@ -902,7 +1000,7 @@ object MailRepository {
                 prevSnippets["${m.account}:${m.uid}"]?.let { m.copy(snippet = it) } ?: m
             }
             if (_unified.value) {
-                _messages.value = sort(applyRules(merged))
+                _messages.value = sort(applyRules(withLocalChanges(merged, snapStart)))
                 // Nachladen ist möglich, sobald irgendein Konto ältere Mails hat
                 _canLoadMore.value = anyOlder
                 // Fehlende Vorschauen auch im Sammel-Posteingang nachladen
@@ -925,6 +1023,7 @@ object MailRepository {
             try {
                 val older = mutableListOf<MailMessage>()
                 var anyMore = false
+                val snapStart = System.currentTimeMillis()
                 for (acc in Prefs.accounts()) {
                     val key = acc.email.lowercase()
                     try {
@@ -964,7 +1063,7 @@ object MailRepository {
                 if (_unified.value) {
                     _messages.update { cur ->
                         val known = cur.map { "${it.account}:${it.uid}" }.toSet()
-                        sort(applyRules(cur + older.filter {
+                        sort(applyRules(cur + withLocalChanges(older, snapStart).filter {
                             "${it.account}:${it.uid}" !in known
                         }))
                     }
@@ -992,6 +1091,7 @@ object MailRepository {
         refreshMutex.withLock {
             if (_loadingMore.value || !_canLoadMore.value) return@withLock
             _loadingMore.value = true
+            val snapStart = System.currentTimeMillis()
             try {
                 val store = openStore()
                 try {
@@ -1021,7 +1121,9 @@ object MailRepository {
                     loadLimit += end - start + 1
                     _messages.update { cur ->
                         val known = cur.map { it.uid }.toSet()
-                        sort(applyRules(cur + older.filter { it.uid !in known }))
+                        sort(applyRules(
+                            cur + withLocalChanges(older, snapStart).filter { it.uid !in known }
+                        ))
                     }
                     persist()
                     _canLoadMore.value = start > 1
@@ -1679,6 +1781,9 @@ object MailRepository {
                 it.uid == uid && sameAccount(it.account, account) && it.seen != seen
             }
         ) badgeDelta(account, if (seen) -1 else 1)
+        // Merken, damit ein gerade laufender Abruf die Markierung nicht
+        // mit seinem älteren Server-Stand zurückdreht
+        val change = noteLocalSeen(uid, account, seen)
         // Sofort lokal aktualisieren, damit die UI nicht auf das Netzwerk wartet
         _messages.value = sort(
             _messages.value.map {
@@ -1703,6 +1808,8 @@ object MailRepository {
             }
         } catch (e: Exception) {
             if (isConnectivityError(e)) _error.value = friendlyError(e)
+        } finally {
+            change.done()
         }
     }
 
@@ -1843,6 +1950,11 @@ object MailRepository {
             val changed = mails.count { it.seen != seen }
             badgeDelta(acct, if (seen) -changed else changed)
         }
+        val changes = if (byAccount.isEmpty()) {
+            uids.map { noteLocalSeen(it, "", seen) }
+        } else {
+            byAccount.flatMap { (acct, mails) -> mails.map { noteLocalSeen(it.uid, acct, seen) } }
+        }
         _messages.value = sort(_messages.value.map { if (it.uid in set) it.copy(seen = seen) else it })
         persist()
         if (seen) {
@@ -1872,6 +1984,7 @@ object MailRepository {
                 if (isConnectivityError(e)) _error.value = friendlyError(e)
             }
         }
+        changes.forEach { it.done() }
     }
 
     /** Mehrere Mails auf einmal löschen (Papierkorb; im Papierkorb endgültig). */
@@ -1880,6 +1993,11 @@ object MailRepository {
         val folder = _currentFolder.value
         val set = uids.toSet()
         val byAccount = _messages.value.filter { it.uid in set }.groupBy { it.account }
+        val changes = if (byAccount.isEmpty()) {
+            uids.map { noteLocalRemoved(it, "") }
+        } else {
+            byAccount.flatMap { (acct, mails) -> mails.map { noteLocalRemoved(it.uid, acct) } }
+        }
         _messages.value = _messages.value.filter { it.uid !in set }
         persist()
         for ((account, mails) in byAccount) {
@@ -1916,6 +2034,7 @@ object MailRepository {
                 if (isConnectivityError(e)) _error.value = friendlyError(e)
             }
         }
+        changes.forEach { it.done() }
     }
 
     private fun isConnectivityError(e: Exception): Boolean =
@@ -1929,6 +2048,8 @@ object MailRepository {
      * Der Server-Aufruf folgt erst, wenn die Rückgängig-Frist abgelaufen ist.
      */
     fun hideLocally(uid: Long, account: String = "") {
+        // Auch ein Abruf während der Rückgängig-Frist holt die Mail nicht zurück
+        noteLocalRemoved(uid, account)
         _messages.update { list ->
             list.filter { !(it.uid == uid && sameAccount(it.account, account)) }
         }
@@ -1937,6 +2058,7 @@ object MailRepository {
 
     /** Holt eine per hideLocally ausgeblendete Mail zurück an ihre Position. */
     fun restoreLocally(mail: MailMessage) {
+        localChanges.remove(changeKey(viewTag(), mail.uid, mail.account))
         _messages.update { cur ->
             if (cur.any { it.uid == mail.uid && it.account == mail.account }) cur
             else sort(cur + mail)
@@ -1947,6 +2069,7 @@ object MailRepository {
     /** Verschiebt eine Mail in den Papierkorb (im Papierkorb: endgültig löschen). */
     suspend fun deleteMail(uid: Long, account: String = "") = withContext(Dispatchers.IO) {
         val folder = _currentFolder.value
+        val change = noteLocalRemoved(uid, account)
         // Sofort lokal entfernen, damit die UI nicht wartet
         _messages.value = _messages.value.filter {
             !(it.uid == uid && sameAccount(it.account, account))
@@ -1980,6 +2103,8 @@ object MailRepository {
             }
         } catch (e: Exception) {
             if (isConnectivityError(e)) _error.value = friendlyError(e)
+        } finally {
+            change.done()
         }
     }
 
@@ -1987,6 +2112,7 @@ object MailRepository {
     suspend fun moveMail(uid: Long, target: MailFolder, account: String = "") =
         withContext(Dispatchers.IO) {
             val source = _currentFolder.value
+            val change = noteLocalRemoved(uid, account)
             _messages.value = _messages.value.filter {
                 !(it.uid == uid && sameAccount(it.account, account))
             }
@@ -2017,6 +2143,8 @@ object MailRepository {
                 }
             } catch (e: Exception) {
                 if (isConnectivityError(e)) _error.value = friendlyError(e)
+            } finally {
+                change.done()
             }
         }
 
@@ -2036,7 +2164,11 @@ object MailRepository {
         // Stumm-/Blockier-Regeln haben Vorrang vor den Server-Flags: eine stumme
         // Mail darf durch einen noch nicht durchgeführten Server-Abgleich nicht
         // wieder auf "ungelesen" springen, eine blockierte nicht wieder auftauchen.
-        val ruled = applyRules(updated)
+        // Eigene, eben erst gesetzte Markierungen haben ebenfalls Vorrang: Der
+        // Push-Dienst hat seine Flags evtl. kurz vor der Änderung abgefragt
+        val ruled = applyRules(
+            withLocalChanges(updated, System.currentTimeMillis() - 30_000L)
+        )
         if (ruled != _messages.value) {
             _messages.value = sort(ruled)
             persist()
@@ -2045,6 +2177,7 @@ object MailRepository {
 
     /** Löscht eine Posteingangs-Mail per UID (unabhängig vom aktuell offenen Ordner). */
     suspend fun deleteInboxByUid(uid: Long, account: String = "") = withContext(Dispatchers.IO) {
+        val change = noteLocalRemoved(uid, account, inboxTag)
         _messages.value = _messages.value.filter {
             !(it.uid == uid && sameAccount(it.account, account))
         }
@@ -2062,11 +2195,14 @@ object MailRepository {
                 runCatching { store.close() }
             }
         } catch (_: Exception) {
+        } finally {
+            change.done()
         }
     }
 
     /** Archiviert eine Posteingangs-Mail per UID (z. B. aus der Benachrichtigung). */
     suspend fun archiveInboxByUid(uid: Long, account: String = "") = withContext(Dispatchers.IO) {
+        val change = noteLocalRemoved(uid, account, inboxTag)
         _messages.value = _messages.value.filter {
             !(it.uid == uid && sameAccount(it.account, account))
         }
@@ -2087,6 +2223,8 @@ object MailRepository {
                 runCatching { store.close() }
             }
         } catch (_: Exception) {
+        } finally {
+            change.done()
         }
     }
 
@@ -2096,6 +2234,7 @@ object MailRepository {
         seen: Boolean = true,
         account: String = ""
     ) = withContext(Dispatchers.IO) {
+        val change = noteLocalSeen(uid, account, seen, inboxTag)
         try {
             val store = openStoreFor(account)
             try {
@@ -2106,6 +2245,8 @@ object MailRepository {
                 runCatching { store.close() }
             }
         } catch (_: Exception) {
+        } finally {
+            change.done()
         }
     }
 
