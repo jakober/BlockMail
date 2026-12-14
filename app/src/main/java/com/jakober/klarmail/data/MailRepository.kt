@@ -513,6 +513,8 @@ object MailRepository {
     private var snippetJobRunning = false
 
     private fun scheduleServerSnippets() {
+        // Vorschautext abgeschaltet: nichts dafür vom Server laden
+        if (!Prefs.featureOn(Prefs.Feature.SNIPPETS)) return
         if (snippetJobRunning) return
         ruleScope.launch { backfillSnippetsFromServer() }
     }
@@ -858,7 +860,9 @@ object MailRepository {
                     val toPrefetch = _messages.value
                         .filter { !it.seen && !hasCachedBody(it.uid) }
                         .take(10)
-                    if (toPrefetch.isNotEmpty()) {
+                    if (toPrefetch.isNotEmpty() &&
+                        Prefs.featureOn(Prefs.Feature.PREFETCH)
+                    ) {
                         ruleScope.launch {
                             toPrefetch.forEach { prefetchBody(it.uid) }
                         }

@@ -276,6 +276,13 @@ private fun unreadSenderColor(): Color {
     } else scheme.primary
 }
 
+/** Ist die Funktion eingeschaltet? Baut die Ansicht beim Umschalten neu auf. */
+@Composable
+private fun featureEnabled(feature: Prefs.Feature): Boolean {
+    val off by Prefs.featuresOffFlow.collectAsState()
+    return feature !in off
+}
+
 /** Kleine Zahl-Pille: ungelesene Mails eines Postfachs. */
 @Composable
 private fun UnreadPill(count: Int) {
@@ -418,7 +425,10 @@ fun InboxScreen(
     // nächsten Monat gesperrt — die Suche arbeitet dann als reine Textsuche.
     val quota by com.jakober.klarmail.data.AiQuota.info.collectAsState()
     LaunchedEffect(Unit) { com.jakober.klarmail.data.AiQuota.ensureLoaded() }
-    val aiUsable = isPro && (quota?.remaining ?: 1) > 0
+    // In den Einstellungen abgeschaltete Funktionen (Einstellungen → Funktionen)
+    val featuresOff by Prefs.featuresOffFlow.collectAsState()
+    val aiOn = Prefs.Feature.AI !in featuresOff
+    val aiUsable = aiOn && isPro && (quota?.remaining ?: 1) > 0
     var showQuotaOut by remember { mutableStateOf(false) }
     if (showQuotaOut) {
         AiQuotaExhaustedDialog(onDismiss = { showQuotaOut = false })
@@ -1378,32 +1388,36 @@ fun InboxScreen(
                                         }
                                     )
                                 }
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            stringResource(R.string.inbox_attachments),
-                                            style = MaterialTheme.typography.bodyLarge
-                                        )
-                                    },
-                                    leadingIcon = { Icon(Icons.Filled.AttachFile, null) },
-                                    onClick = {
-                                        folderMenuOpen = false
-                                        onOpenAttachments()
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            stringResource(R.string.inbox_stats),
-                                            style = MaterialTheme.typography.bodyLarge
-                                        )
-                                    },
-                                    leadingIcon = { Icon(Icons.Filled.BarChart, null) },
-                                    onClick = {
-                                        folderMenuOpen = false
-                                        onOpenStats()
-                                    }
-                                )
+                                if (Prefs.Feature.ATTACHMENTS !in featuresOff) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                stringResource(R.string.inbox_attachments),
+                                                style = MaterialTheme.typography.bodyLarge
+                                            )
+                                        },
+                                        leadingIcon = { Icon(Icons.Filled.AttachFile, null) },
+                                        onClick = {
+                                            folderMenuOpen = false
+                                            onOpenAttachments()
+                                        }
+                                    )
+                                }
+                                if (Prefs.Feature.STATS !in featuresOff) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                stringResource(R.string.inbox_stats),
+                                                style = MaterialTheme.typography.bodyLarge
+                                            )
+                                        },
+                                        leadingIcon = { Icon(Icons.Filled.BarChart, null) },
+                                        onClick = {
+                                            folderMenuOpen = false
+                                            onOpenStats()
+                                        }
+                                    )
+                                }
                                 // Konten-Wechsler (nur bei mehreren gespeicherten Konten)
                                 val accounts = remember(folderMenuOpen) {
                                     if (folderMenuOpen) {
@@ -1784,14 +1798,16 @@ fun InboxScreen(
                                         )
                                     )
                                 }
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.inbox_new_pdf)) },
-                                    leadingIcon = { Icon(Icons.Filled.NoteAdd, null) },
-                                    onClick = {
-                                        overflowOpen = false
-                                        onNewPdf()
-                                    }
-                                )
+                                if (Prefs.Feature.PDF !in featuresOff) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.inbox_new_pdf)) },
+                                        leadingIcon = { Icon(Icons.Filled.NoteAdd, null) },
+                                        onClick = {
+                                            overflowOpen = false
+                                            onNewPdf()
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.inbox_settings)) },
                                     leadingIcon = { Icon(Icons.Filled.Settings, null) },
@@ -1860,6 +1876,11 @@ fun InboxScreen(
         // erst nach deren Ablauf wirklich am Server löschen
         val deleteWithUndo: (MailMessage) -> Unit = { mail ->
             scope.launch {
+                // Rückgängig-Frist abgeschaltet: sofort am Server löschen
+                if (!Prefs.featureOn(Prefs.Feature.UNDO)) {
+                    MailRepository.deleteMail(mail.uid, mail.account)
+                    return@launch
+                }
                 MailRepository.hideLocally(mail.uid, mail.account)
                 val result = snackbar.showSnackbar(
                     message = context.getString(R.string.inbox_snackbar_deleted),
@@ -1877,6 +1898,12 @@ fun InboxScreen(
         // Archivieren mit Rückgängig: gleiches Muster wie beim Löschen
         val archiveWithUndo: (MailMessage) -> Unit = { mail ->
             scope.launch {
+                if (!Prefs.featureOn(Prefs.Feature.UNDO)) {
+                    MailRepository.moveMail(
+                        mail.uid, MailRepository.MailFolder.ARCHIVE, mail.account
+                    )
+                    return@launch
+                }
                 MailRepository.hideLocally(mail.uid, mail.account)
                 val result = snackbar.showSnackbar(
                     message = context.getString(R.string.inbox_snackbar_archived),
@@ -1951,6 +1978,14 @@ fun InboxScreen(
 
         val archiveThreadWithUndo: (MailThread) -> Unit = { t ->
             scope.launch {
+                if (!Prefs.featureOn(Prefs.Feature.UNDO)) {
+                    t.mails.forEach {
+                        MailRepository.moveMail(
+                            it.uid, MailRepository.MailFolder.ARCHIVE, it.account
+                        )
+                    }
+                    return@launch
+                }
                 t.mails.forEach { MailRepository.hideLocally(it.uid, it.account) }
                 val result = snackbar.showSnackbar(
                     message = context.getString(
@@ -2001,8 +2036,13 @@ fun InboxScreen(
         // Die vom Nutzer gewählten Wisch-Aktionen (Einstellungen → Posteingang)
         val swipeLeft by Prefs.swipeLeftFlow.collectAsState()
         val swipeRight by Prefs.swipeRightFlow.collectAsState()
+        // "Keine Aktion": Die Richtung lässt sich dann gar nicht wischen.
+        // Dasselbe gilt für "Erinnern", solange die Funktion abgeschaltet ist.
+        val snoozeOn = Prefs.Feature.SNOOZE !in featuresOff
+        val noSwipe = SwipeSpec(R.string.inbox_delete, Icons.Filled.Delete, enabled = false) {}
         val specFor: (String, MailMessage) -> SwipeSpec = { action, mail ->
-            when (action) {
+            when (if (action == "snooze" && !snoozeOn) "none" else action) {
+                "none" -> noSwipe
                 "archive" -> SwipeSpec(R.string.inbox_swipe_archive, Icons.Filled.Archive) {
                     archiveWithUndo(mail)
                 }
@@ -2021,7 +2061,8 @@ fun InboxScreen(
             }
         }
         val threadSpecFor: (String, MailThread) -> SwipeSpec = { action, t ->
-            when (action) {
+            when (if (action == "snooze" && !snoozeOn) "none" else action) {
+                "none" -> noSwipe
                 "archive" -> SwipeSpec(R.string.inbox_swipe_archive_all, Icons.Filled.Archive) {
                     archiveThreadWithUndo(t)
                 }
@@ -2551,6 +2592,10 @@ fun InboxScreen(
                                     !(it.uid == mail.uid && it.account == mail.account)
                                 }
                                 scope.launch {
+                                    if (!Prefs.featureOn(Prefs.Feature.UNDO)) {
+                                        MailRepository.deleteMail(mail.uid, mail.account)
+                                        return@launch
+                                    }
                                     MailRepository.hideLocally(mail.uid, mail.account)
                                     val result = snackbar.showSnackbar(
                                         message = context.getString(R.string.inbox_snackbar_deleted),
@@ -3057,7 +3102,7 @@ fun InboxScreen(
         }
 
         // KI-Knopf unten links (Gegenstück zum Verfassen-Knopf rechts)
-        if (!selectionMode) {
+        if (!selectionMode && aiOn) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -3466,6 +3511,8 @@ private const val SWIPE_THRESHOLD = 0.30f
  * bei einem Fehler greift [fallback] (die System-Haptik).
  */
 private fun swipeThresholdBuzz(context: android.content.Context, fallback: () -> Unit) {
+    // In den Einstellungen abgeschaltet: gar nicht vibrieren
+    if (!Prefs.featureOn(Prefs.Feature.SWIPE_HAPTIC)) return
     try {
         val hapticsOff = android.provider.Settings.System.getInt(
             context.contentResolver,
@@ -3506,6 +3553,8 @@ class SwipeSpec(
     val labelRes: Int,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val destructive: Boolean = false,
+    /** false = "Keine Aktion": In diese Richtung lässt sich nicht wischen. */
+    val enabled: Boolean = true,
     val onTrigger: () -> Unit
 )
 
@@ -3631,8 +3680,8 @@ private fun SwipeableMailRow(
             // Auf Kartenform clippen: die farbigen Wisch-Flächen dürfen nicht
             // über die abgerundeten Ecken hinausragen
             modifier = Modifier.clip(MailCardShape),
-            enableDismissFromStartToEnd = true,
-            enableDismissFromEndToStart = true,
+            enableDismissFromStartToEnd = rightSpec.enabled,
+            enableDismissFromEndToStart = leftSpec.enabled,
             backgroundContent = {
                 val off = try { dismissState.requireOffset() } catch (e: Exception) { 0f }
                 val fraction = (kotlin.math.abs(off) / widthPx).coerceIn(0f, 1f)
@@ -3911,7 +3960,7 @@ private fun MailRowContent(
             // gleich hoch sind: null = noch nicht geladen (leere Zeile),
             // Leerstring = geladen ohne Text ("Kein Inhalt"), sonst der Text.
             val snip = mail.snippet
-            Text(
+            if (featureEnabled(Prefs.Feature.SNIPPETS)) Text(
                 text = if (snip != null && snip.isBlank()) {
                     stringResource(R.string.inbox_no_content)
                 } else snip.orEmpty(),
@@ -3929,8 +3978,9 @@ private fun MailRowContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // Phishing-Wächter: kleines rotes Ausrufezeichen statt Rahmen
                 val phishingSet by Prefs.phishingFlow.collectAsState()
-                val phishingWarning = remember(phishingSet, mail.account, mail.uid) {
-                    Prefs.phishingKey(mail.account, mail.uid) in phishingSet
+                val phishingOn = featureEnabled(Prefs.Feature.PHISHING)
+                val phishingWarning = remember(phishingSet, mail.account, mail.uid, phishingOn) {
+                    phishingOn && Prefs.phishingKey(mail.account, mail.uid) in phishingSet
                 }
                 if (phishingWarning) {
                     Icon(
@@ -4191,8 +4241,9 @@ private fun MailBlock(
     }
     // Phishing-Wächter: markierte Mails zeigen ein kleines rotes Ausrufezeichen
     val phishingSet by Prefs.phishingFlow.collectAsState()
-    val phishingWarning = remember(phishingSet, mail.account, mail.uid) {
-        Prefs.phishingKey(mail.account, mail.uid) in phishingSet
+    val phishingOn = featureEnabled(Prefs.Feature.PHISHING)
+    val phishingWarning = remember(phishingSet, mail.account, mail.uid, phishingOn) {
+        phishingOn && Prefs.phishingKey(mail.account, mail.uid) in phishingSet
     }
     val borderMod = when {
         selected -> Modifier.border(1.5.dp, scheme.primary, MailBlockShape)
@@ -4475,7 +4526,7 @@ private fun MailBlock(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        if (!compact) {
+        if (!compact && featureEnabled(Prefs.Feature.SNIPPETS)) {
             Spacer(Modifier.height(4.dp))
             // Vorschau über drei Zeilen: nutzt die Blockhöhe voll aus; feste
             // Zeilenzahl hält alle Blöcke weiterhin gleich hoch
@@ -4622,8 +4673,8 @@ private fun SwipeableMailBlock(
         SwipeToDismissBox(
             state = dismissState,
             modifier = Modifier.clip(MailBlockShape),
-            enableDismissFromStartToEnd = true,
-            enableDismissFromEndToStart = true,
+            enableDismissFromStartToEnd = rightSpec.enabled,
+            enableDismissFromEndToStart = leftSpec.enabled,
             backgroundContent = {
                 val off = try { dismissState.requireOffset() } catch (e: Exception) { 0f }
                 val fraction = (kotlin.math.abs(off) / widthPx).coerceIn(0f, 1f)

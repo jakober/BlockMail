@@ -317,7 +317,9 @@ fun ComposeScreen(
     // Einziger KI-Weg: Pro-KI über den BlockMail-Proxy —
     // verfügbar genau dann, wenn Pro freigeschaltet ist. Der Knopf bleibt
     // auch bei leerem Kontingent sichtbar und erklärt sich beim Tippen.
-    val aiAvailable = isPro
+    // In den Einstellungen abgeschaltete Funktionen (Einstellungen → Funktionen)
+    val featuresOff by com.jakober.klarmail.data.Prefs.featuresOffFlow.collectAsState()
+    val aiAvailable = isPro && com.jakober.klarmail.data.Prefs.Feature.AI !in featuresOff
     val plainText = editorState.annotatedString.text
 
     // Aus dem Anhang-Editor zurueck: das unterschriebene Dokument haengt
@@ -594,16 +596,18 @@ fun ComposeScreen(
                     }
                 },
                 actions = {
-                    IconButton(
-                        enabled = !sending && to.isNotBlank() &&
-                            (subject.isNotBlank() || plainText.isNotBlank()),
-                        onClick = { showScheduleDialog = true }
-                    ) {
-                        Icon(
-                            Icons.Filled.Schedule,
-                            contentDescription = stringResource(R.string.compose_send_later),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (com.jakober.klarmail.data.Prefs.Feature.SEND_LATER !in featuresOff) {
+                        IconButton(
+                            enabled = !sending && to.isNotBlank() &&
+                                (subject.isNotBlank() || plainText.isNotBlank()),
+                            onClick = { showScheduleDialog = true }
+                        ) {
+                            Icon(
+                                Icons.Filled.Schedule,
+                                contentDescription = stringResource(R.string.compose_send_later),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     IconButton(
                         enabled = !sending && to.isNotBlank() &&

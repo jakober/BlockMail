@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -147,8 +148,43 @@ private val swipeActionLabels = listOf(
     "delete" to R.string.settings_swipe_delete,
     "archive" to R.string.settings_swipe_archive,
     "read" to R.string.settings_swipe_read,
-    "snooze" to R.string.settings_swipe_snooze
+    "snooze" to R.string.settings_swipe_snooze,
+    "none" to R.string.settings_swipe_none
 )
+
+/** Ein Schalter der Sektion "Funktionen": Titel, Erklärung, An/Aus. */
+@Composable
+private fun FeatureSwitchRow(feature: Prefs.Feature, titleRes: Int, descRes: Int) {
+    val off by Prefs.featuresOffFlow.collectAsState()
+    val context = LocalContext.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(stringResource(titleRes), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(descRes),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        androidx.compose.material3.Switch(
+            checked = feature !in off,
+            onCheckedChange = { on ->
+                Prefs.setFeature(feature, on)
+                // Zahl am App-Symbol sofort setzen bzw. entfernen
+                if (feature == Prefs.Feature.BADGE) {
+                    com.jakober.klarmail.service.UnreadBadge
+                        .onSettingChanged(context.applicationContext)
+                }
+            }
+        )
+    }
+}
 
 /**
  * Design-Auswahl mit Überschrift, Erklärung und einer Chip-Reihe
@@ -250,6 +286,11 @@ private fun ColorPickerDialog(
 @Composable
 private fun SwipeActionPicker(title: String, value: String, onSelect: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    // "Erinnern" ist abgeschaltet: nicht anbieten; eine so belegte Richtung
+    // verhält sich (und heißt) dann wie "Keine Aktion"
+    val featuresOff by Prefs.featuresOffFlow.collectAsState()
+    val snoozeOn = Prefs.Feature.SNOOZE !in featuresOff
+    val shown = if (value == "snooze" && !snoozeOn) "none" else value
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -266,7 +307,7 @@ private fun SwipeActionPicker(title: String, value: String, onSelect: (String) -
             ) {
                 Text(
                     stringResource(
-                        swipeActionLabels.firstOrNull { it.first == value }?.second
+                        swipeActionLabels.firstOrNull { it.first == shown }?.second
                             ?: R.string.settings_swipe_delete
                     ),
                     style = MaterialTheme.typography.bodyMedium,
@@ -280,7 +321,7 @@ private fun SwipeActionPicker(title: String, value: String, onSelect: (String) -
                 )
             }
             DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                swipeActionLabels.forEach { (id, label) ->
+                swipeActionLabels.filter { snoozeOn || it.first != "snooze" }.forEach { (id, label) ->
                     DropdownMenuItem(
                         text = { Text(stringResource(label)) },
                         onClick = {
@@ -1797,6 +1838,61 @@ fun SettingsScreen(
 
             }
 
+            // Alles, was die App von sich aus tut oder zusätzlich anbietet,
+            // lässt sich hier einzeln abschalten
+            SectionCard(
+                stringResource(R.string.settings_features_title), Icons.Filled.Tune,
+                subtitle = stringResource(R.string.settings_features_subtitle)
+            ) {
+            FeatureSwitchRow(
+                Prefs.Feature.AI, R.string.feat_ai, R.string.feat_ai_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.PHISHING, R.string.feat_phishing, R.string.feat_phishing_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.SNIPPETS, R.string.feat_snippets, R.string.feat_snippets_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.PREFETCH, R.string.feat_prefetch, R.string.feat_prefetch_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.AUTO_READ, R.string.feat_auto_read, R.string.feat_auto_read_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.UNDO, R.string.feat_undo, R.string.feat_undo_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.SWIPE_HAPTIC, R.string.feat_swipe_haptic,
+                R.string.feat_swipe_haptic_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.BADGE, R.string.feat_badge, R.string.feat_badge_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.SEND_LATER, R.string.feat_send_later, R.string.feat_send_later_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.SNOOZE, R.string.feat_snooze, R.string.feat_snooze_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.ATTACHMENTS, R.string.feat_attachments,
+                R.string.feat_attachments_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.STATS, R.string.feat_stats, R.string.feat_stats_desc
+            )
+            FeatureSwitchRow(
+                Prefs.Feature.PDF, R.string.feat_pdf, R.string.feat_pdf_desc
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                stringResource(R.string.settings_features_more),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            }
+
             GroupHeader(stringResource(R.string.settings_group_notifications))
             SectionCard(
                 stringResource(R.string.settings_push_title), Icons.Filled.Sync,
@@ -2200,17 +2296,21 @@ fun SettingsScreen(
                 stringResource(R.string.settings_signature_title), Icons.Filled.Edit,
                 subtitle = stringResource(R.string.settings_signature_subtitle)
             ) {
-            SectionTitle(stringResource(R.string.settings_documents))
-            Text(
-                stringResource(R.string.settings_documents_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onNewPdf) {
-                Icon(Icons.Filled.NoteAdd, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.inbox_new_pdf))
+            if (Prefs.featuresOffFlow.collectAsState().value
+                    .let { Prefs.Feature.PDF !in it }
+            ) {
+                SectionTitle(stringResource(R.string.settings_documents))
+                Text(
+                    stringResource(R.string.settings_documents_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onNewPdf) {
+                    Icon(Icons.Filled.NoteAdd, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.inbox_new_pdf))
+                }
             }
 
             Spacer(Modifier.height(12.dp))

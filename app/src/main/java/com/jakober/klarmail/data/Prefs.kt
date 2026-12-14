@@ -31,6 +31,40 @@ object Prefs {
     /** Vom Phishing-Wächter markierte Mails ("konto:uid"). */
     val phishingFlow = MutableStateFlow<Set<String>>(emptySet())
 
+    /**
+     * Abschaltbare Funktionen (Einstellungen → Funktionen). Alle sind
+     * standardmäßig an; gespeichert wird je Funktion ein Schalter.
+     */
+    enum class Feature(val key: String) {
+        AI("feat_ai"),
+        PHISHING("feat_phishing"),
+        SNIPPETS("feat_snippets"),
+        PREFETCH("feat_prefetch"),
+        AUTO_READ("feat_auto_read"),
+        UNDO("feat_undo"),
+        SWIPE_HAPTIC("feat_swipe_haptic"),
+        BADGE("feat_badge"),
+        SEND_LATER("feat_send_later"),
+        SNOOZE("feat_snooze"),
+        ATTACHMENTS("feat_attachments"),
+        STATS("feat_stats"),
+        PDF("feat_pdf")
+    }
+
+    /** Die ABGESCHALTETEN Funktionen — leer heißt: alles an. */
+    val featuresOffFlow = MutableStateFlow<Set<Feature>>(emptySet())
+
+    /** Ist die Funktion eingeschaltet? (Für Dienste und Hintergrund-Code.) */
+    fun featureOn(f: Feature): Boolean = sp.getBoolean(f.key, true)
+
+    fun setFeature(f: Feature, on: Boolean) {
+        sp.edit().putBoolean(f.key, on).apply()
+        featuresOffFlow.value = loadFeaturesOff()
+    }
+
+    private fun loadFeaturesOff(): Set<Feature> =
+        Feature.values().filter { !sp.getBoolean(it.key, true) }.toSet()
+
     /** Antwort-Radar aktiv? */
     val radarFlow = MutableStateFlow(true)
 
@@ -125,6 +159,7 @@ object Prefs {
         logoStyleFlow.value = logoStyle
         fontScaleFlow.value = fontScalePercent
         proAdFlow.value = proAdEnabled
+        featuresOffFlow.value = loadFeaturesOff()
     }
 
     // ---- Backup & Umzug: Einstellungen als JSON sichern/wiederherstellen ----
@@ -138,7 +173,7 @@ object Prefs {
         "mail_templates", "muted_senders", "blocked_senders", "vip_senders",
         "vip_only_notif", "notif_actions", "push_mode", "default_send_account",
         "ai_engine", "known_recipients"
-    )
+    ) + Feature.values().map { it.key }
     private val backupPrefixes = listOf("account_color_", "account_name_", "hidden_folders_")
 
     fun exportSettingsJson(): String {
@@ -208,6 +243,11 @@ object Prefs {
         notifActionsFlow.value = notifActions
         accountColorsFlow.value++
         hiddenFoldersFlow.value++
+        plainDesignFlow.value = plainDesign
+        colorIntensityFlow.value = colorIntensity
+        logoStyleFlow.value = logoStyle
+        fontScaleFlow.value = fontScalePercent
+        featuresOffFlow.value = loadFeaturesOff()
     }
 
     private fun loadSet(key: String): Set<String> = try {

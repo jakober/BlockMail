@@ -233,7 +233,7 @@ object MailChecker {
                 }
                 // Inhalte der neuen Mails direkt herunterladen (eigene Verbindung,
                 // nacheinander), damit das Öffnen später sofort aus dem Cache geht.
-                if (toPrefetch.isNotEmpty()) {
+                if (toPrefetch.isNotEmpty() && Prefs.featureOn(Prefs.Feature.PREFETCH)) {
                     scope.launch {
                         toPrefetch.forEach { MailRepository.prefetchBody(it, account = tag) }
                     }
@@ -303,7 +303,10 @@ object MailChecker {
         // Logo im Hintergrund nachladen und die Meldung lautlos aktualisieren
         // (setOnlyAlertOnce: kein zweiter Ton). Nur wenn sie noch angezeigt
         // wird — sonst würde eine bereits weggeräumte Meldung wiederbelebt.
-        if (NotificationUtil.mayHaveRemoteAvatar(from, fromAddress)) {
+        // Absender-Logos abgeschaltet: auch hier keins nachladen
+        if (Prefs.logoStyle != "off" &&
+            NotificationUtil.mayHaveRemoteAvatar(from, fromAddress)
+        ) {
             scope.launch {
                 runCatching {
                     val loaded = NotificationUtil.senderAvatarBitmap(from, fromAddress)

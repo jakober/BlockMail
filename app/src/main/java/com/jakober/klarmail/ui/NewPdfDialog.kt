@@ -68,6 +68,8 @@ fun NewPdfDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isPro by com.jakober.klarmail.data.ProAccess.isProFlow.collectAsState()
+    val featuresOff by com.jakober.klarmail.data.Prefs.featuresOffFlow.collectAsState()
+    val aiOn = com.jakober.klarmail.data.Prefs.Feature.AI !in featuresOff
     var prompt by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -185,71 +187,74 @@ fun NewPdfDialog(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.newpdf_blank))
                 }
-                Spacer(Modifier.height(14.dp))
-                HorizontalDivider()
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    stringResource(
-                        if (isPro) R.string.newpdf_ai_label
-                        else R.string.newpdf_ai_label_pro
-                    ),
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = prompt,
-                    onValueChange = { prompt = it },
-                    enabled = !busy,
-                    minLines = 2,
-                    placeholder = { Text(stringResource(R.string.newpdf_ai_hint)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { createWithAi() },
-                    enabled = !busy && (prompt.isNotBlank() || !isPro),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.newpdf_ai_create))
-                }
-                // Nacharbeit am letzten KI-Dokument: Änderungswunsch an die
-                // KI („förmlicher“, „ergänze Absatz über …“) — sie liefert
-                // das komplette Dokument neu und der Editor öffnet es
-                if (LastAiPdf.hasContent) {
-                    var changes by remember { mutableStateOf("") }
+                // KI-Teil nur, wenn die KI-Funktionen eingeschaltet sind
+                if (aiOn) {
                     Spacer(Modifier.height(14.dp))
                     HorizontalDivider()
                     Spacer(Modifier.height(14.dp))
-                    val fallbackName = stringResource(R.string.newpdf_title)
                     Text(
                         stringResource(
-                            R.string.newpdf_ai_revise_label,
-                            LastAiPdf.title.ifBlank { fallbackName }
+                            if (isPro) R.string.newpdf_ai_label
+                            else R.string.newpdf_ai_label_pro
                         ),
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = changes,
-                        onValueChange = { changes = it },
+                        value = prompt,
+                        onValueChange = { prompt = it },
                         enabled = !busy,
                         minLines = 2,
-                        placeholder = {
-                            Text(stringResource(R.string.newpdf_ai_revise_hint))
-                        },
+                        placeholder = { Text(stringResource(R.string.newpdf_ai_hint)) },
                         modifier = Modifier.fillMaxWidth()
                     )
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { reviseWithAi(changes) },
-                        enabled = !busy && changes.isNotBlank(),
+                    Button(
+                        onClick = { createWithAi() },
+                        enabled = !busy && (prompt.isNotBlank() || !isPro),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Filled.AutoAwesome, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.newpdf_ai_revise))
+                        Text(stringResource(R.string.newpdf_ai_create))
+                    }
+                    // Nacharbeit am letzten KI-Dokument: Änderungswunsch an die
+                    // KI („förmlicher“, „ergänze Absatz über …“) — sie liefert
+                    // das komplette Dokument neu und der Editor öffnet es
+                    if (LastAiPdf.hasContent) {
+                        var changes by remember { mutableStateOf("") }
+                        Spacer(Modifier.height(14.dp))
+                        HorizontalDivider()
+                        Spacer(Modifier.height(14.dp))
+                        val fallbackName = stringResource(R.string.newpdf_title)
+                        Text(
+                            stringResource(
+                                R.string.newpdf_ai_revise_label,
+                                LastAiPdf.title.ifBlank { fallbackName }
+                            ),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = changes,
+                            onValueChange = { changes = it },
+                            enabled = !busy,
+                            minLines = 2,
+                            placeholder = {
+                                Text(stringResource(R.string.newpdf_ai_revise_hint))
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { reviseWithAi(changes) },
+                            enabled = !busy && changes.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.newpdf_ai_revise))
+                        }
                     }
                 }
                 if (busy) {

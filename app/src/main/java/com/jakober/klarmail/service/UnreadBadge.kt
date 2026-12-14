@@ -75,6 +75,11 @@ object UnreadBadge {
         if (counts.keys.retainAll(keep)) publish(context)
     }
 
+    /** Nach dem Umschalten in den Einstellungen: Zahl sofort setzen/entfernen. */
+    fun onSettingChanged(context: Context) {
+        runCatching { publish(context) }
+    }
+
     private fun publish(context: Context) {
         runCatching {
             Prefs.badgeCounts = JSONObject().apply {
@@ -82,7 +87,9 @@ object UnreadBadge {
             }.toString()
         }
         countsFlow.value = HashMap(counts)
-        val total = counts.values.sum()
+        // Abgeschaltet: 0 melden, damit eine vorhandene Zahl verschwindet.
+        // Die Zählung selbst läuft weiter (Konto-Leiste im Posteingang).
+        val total = if (Prefs.featureOn(Prefs.Feature.BADGE)) counts.values.sum() else 0
         if (total == lastSent) return
         lastSent = total
         apply(context.applicationContext, total)

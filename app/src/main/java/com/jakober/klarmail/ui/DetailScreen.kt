@@ -226,7 +226,10 @@ fun DetailScreen(
             if (m == null) {
                 headerMissing = true
             } else {
-                val markRead = folder == null && !m.seen
+                val markRead = folder == null && !m.seen &&
+                    com.jakober.klarmail.data.Prefs.featureOn(
+                        com.jakober.klarmail.data.Prefs.Feature.AUTO_READ
+                    )
                 fetchedMail = if (markRead) m.copy(seen = true) else m
                 if (markRead) launch { MailRepository.markSeen(uid, m.account) }
             }
@@ -242,7 +245,11 @@ fun DetailScreen(
         // Parallel starten: Die Server-Meldung baut eine eigene IMAP-Verbindung
         // auf und darf die Anzeige des (oft schon vorgeladenen) Inhalts nicht
         // um Sekunden verzögern.
-        if (folder == null && mail != null && !mail.seen) {
+        if (folder == null && mail != null && !mail.seen &&
+            com.jakober.klarmail.data.Prefs.featureOn(
+                com.jakober.klarmail.data.Prefs.Feature.AUTO_READ
+            )
+        ) {
             launch { MailRepository.markSeen(uid, mailAccount) }
         }
         try {
@@ -271,6 +278,8 @@ fun DetailScreen(
     // BlockMail Pro: „Mit KI zusammenfassen“ ist eine Pro-Funktion und
     // damit genau dann verfügbar, wenn ein Play-Abo läuft.
     val isPro by com.jakober.klarmail.data.ProAccess.isProFlow.collectAsState()
+    // In den Einstellungen abgeschaltete Funktionen (Einstellungen → Funktionen)
+    val featuresOff by com.jakober.klarmail.data.Prefs.featuresOffFlow.collectAsState()
     var showProUpsell by remember { mutableStateOf(false) }
     if (showProUpsell) {
         ProUpsellDialog(onDismiss = { showProUpsell = false })
@@ -409,14 +418,16 @@ fun DetailScreen(
                                         }
                                     }
                                 )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.detail_snooze_title)) },
-                                    leadingIcon = { Icon(Icons.Filled.Schedule, null) },
-                                    onClick = {
-                                        menuOpen = false
-                                        showSnoozeDialog = true
-                                    }
-                                )
+                                if (com.jakober.klarmail.data.Prefs.Feature.SNOOZE !in featuresOff) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.detail_snooze_title)) },
+                                        leadingIcon = { Icon(Icons.Filled.Schedule, null) },
+                                        onClick = {
+                                            menuOpen = false
+                                            showSnoozeDialog = true
+                                        }
+                                    )
+                                }
                                 // Stumm schalten / wieder erlauben (Toggle)
                                 DropdownMenuItem(
                                     text = {
@@ -700,8 +711,17 @@ fun DetailScreen(
                 mutableStateOf<com.jakober.klarmail.data.PhishingCheck.Result?>(null)
             }
             var phishingChecked by remember(uid) { mutableStateOf(false) }
-            LaunchedEffect(currentBody) {
+            val phishingOn = com.jakober.klarmail.data.Prefs.Feature.PHISHING !in featuresOff
+            LaunchedEffect(currentBody, phishingOn) {
                 val b = currentBody ?: return@LaunchedEffect
+                // Phishing-Wächter abgeschaltet: nichts prüfen, nichts anzeigen.
+                // phishingChecked muss trotzdem gesetzt werden — der Inhalt
+                // wartet darauf.
+                if (!phishingOn) {
+                    phishing = null
+                    phishingChecked = true
+                    return@LaunchedEffect
+                }
                 // Vom Nutzer freigegeben („kein Phishing“)? Dann nie mehr warnen
                 if (com.jakober.klarmail.data.Prefs.isPhishingCleared(mailAccount, uid)) {
                     phishing = null
@@ -742,7 +762,8 @@ fun DetailScreen(
             // Sichtbar bleibt der KI-Knopf mit Pro immer — ist das
             // Kontingent leer, wird er nur blass und erklärt beim Tippen,
             // wann es neues gibt (siehe [runSummarize])
-            val aiAvailable = isPro
+            val aiAvailable = isPro &&
+                com.jakober.klarmail.data.Prefs.Feature.AI !in featuresOff
 
             fun runSummarize() {
                 // Pro-Gate: gilt für den Compose-Chip UND den Knopf in der
@@ -894,6 +915,7 @@ fun DetailScreen(
                     // Ganz oben, weil es der Weg ist, der Zeit spart:
                     // Vertrag oeffnen, unterschreiben, zurueckschicken
                     if (onEditAttachment != null &&
+                        com.jakober.klarmail.data.Prefs.Feature.PDF !in featuresOff &&
                         com.jakober.klarmail.data.AttachmentEditing.isEditable(att.mime, att.name)
                     ) {
                         Row(
@@ -1094,7 +1116,9 @@ fun DetailScreen(
                             .weight(1f),
                         onAppLink = { link ->
                             when {
-                                link == "blockmail://summarize" -> runSummarize()
+                                link == "blockmail://summarize" -> {
+                                    if (aiAvailable) runSummarize()
+                                }
                                 link == "blockmail://openreply" -> {
                                     // Gesendete Antwort über die gemerkte
                                     // Message-ID im Gesendet-Ordner suchen
