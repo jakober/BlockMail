@@ -18,8 +18,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -67,6 +69,12 @@ fun SenderAvatar(name: String, address: String, size: Dp) {
         }
     }
     var sourceIndex by remember(domain) { mutableIntStateOf(0) }
+    // Dunkelmodus: helle Platte hinter dem Logo. Viele Logos sind dunkle
+    // Schriftzüge auf durchsichtigem Grund und gingen auf dem dunklen
+    // Hintergrund sonst unter. Logos mit eigenem Hintergrund decken die
+    // Platte einfach ab.
+    val darkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val logoPlate = if (darkTheme) Color(0xFFF4F4F6) else Color.Transparent
 
     val fallback: @Composable () -> Unit = {
         Box(
@@ -108,7 +116,8 @@ fun SenderAvatar(name: String, address: String, size: Dp) {
                 SubcomposeAsyncImageContent(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(size * 0.23f)),
+                        .clip(RoundedCornerShape(size * 0.23f))
+                        .background(logoPlate),
                     colorFilter = logoFilter,
                     alpha = if (logoStyle == "muted") 0.9f else 1f
                 )

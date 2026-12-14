@@ -1698,7 +1698,8 @@ private fun buildMailPageHtml(
     val avatar = if (senderIconUrl != null) {
         "<img src=\"${htmlEscape(senderIconUrl)}\" " +
             "style=\"width:30px;height:30px;min-width:30px;border-radius:15px;" +
-            "background:${if (dark) "#2A2A2E" else "#f2f2f2"};object-fit:contain;" +
+            // Dunkelmodus: helle Platte, sonst gehen dunkle Logos unter
+            "background:${if (dark) "#F4F4F6" else "#f2f2f2"};object-fit:contain;" +
             "$logoCss\">"
     } else {
         val initial = htmlEscape(
